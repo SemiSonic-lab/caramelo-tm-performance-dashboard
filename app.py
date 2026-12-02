@@ -536,7 +536,7 @@ with tab_awards:
     )
     add_award(
         "Mayor efectividad de podios",
-        "Podios divididos entre carreras completadas",
+        "Podios divididos entre las dos oportunidades por carrera (dos pilotos)",
         "Efectividad de podios",
         podiums_col,
         races_col,
