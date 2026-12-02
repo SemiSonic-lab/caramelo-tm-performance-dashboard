@@ -116,6 +116,17 @@ def metric_mean(col):
     return pd.to_numeric(df[col], errors="coerce").mean() if col else float("nan")
 
 
+# Cada integrante compite con dos pilotos; por ello puede registrar hasta
+# dos podios por carrera completada.
+PILOTS_PER_RACE = 2
+
+
+def calculate_podium_rate(podiums, completed_races):
+    opportunities = pd.to_numeric(completed_races, errors="coerce") * PILOTS_PER_RACE
+    opportunities = opportunities.replace(0, float("nan"))
+    return pd.to_numeric(podiums, errors="coerce").div(opportunities).mul(100)
+
+
 igp_col = find_col("IGP TOTAL")
 races_col = find_col("Carreras Completadas")
 points_col = find_col("Puntos Carrera")
@@ -124,8 +135,17 @@ wins_col = find_col("Carreras Ganadas")
 podiums_col = find_col("Podios")
 
 # Detectar columnas históricas de posiciones y reputación usando las fechas del encabezado.
-position_cols = [c for c in df.columns if "Puesto en el club" in c]
-reputation_cols = [c for c in df.columns if "Reputación" in c and "Avance" not in c]
+# El Excel contiene dos bloques con el mismo rótulo de encabezado:
+# el primero corresponde a puestos en el club y el segundo a reputación acumulada.
+# Pandas identifica los encabezados repetidos del segundo bloque con el sufijo ".1".
+position_cols = [
+    c for c in df.columns
+    if "Puesto en el club" in c and not re.search(r"\.\d+$", c)
+]
+reputation_cols = [
+    c for c in df.columns
+    if "Puesto en el club" in c and re.search(r"\.\d+$", c)
+]
 position_cols = sorted(position_cols, key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
                        if re.search(r"\((\d{4}-\d{2}-\d{2})\)", c) else "")
 reputation_cols = sorted(reputation_cols, key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
@@ -231,8 +251,8 @@ with tab_comparator:
             )
         if races_col and podiums_col:
             races = pd.to_numeric(comparison[races_col], errors="coerce").replace(0, float("nan"))
-            comparison["Tasa de podios (%)"] = (
-                pd.to_numeric(comparison[podiums_col], errors="coerce") / races * 100
+            comparison["Tasa de podios (%)"] = calculate_podium_rate(
+                comparison[podiums_col], comparison[races_col]
             )
 
         comparison_metrics = [
@@ -333,8 +353,9 @@ with tab_comparator:
             st.plotly_chart(fig, use_container_width=True)
             st.caption(
                 "Tasa de victorias = carreras ganadas / carreras completadas. "
-                "Tasa de podios = podios / carreras completadas. "
-                "Si un integrante no tiene carreras completadas, la tasa queda sin dato."
+                "Tasa de podios = podios / (carreras completadas × 2 pilotos). "
+                "Así se admiten dos podios en una misma carrera. "
+                "Si no hay carreras completadas, la tasa queda sin dato."
             )
 
 with tab_ranking:
@@ -367,9 +388,9 @@ with tab_ranking:
         ranking_options["Efectividad de victorias (%)"] = "Efectividad de victorias (%)"
 
     if races_col and podiums_col:
-        completed = pd.to_numeric(ranking_data[races_col], errors="coerce").replace(0, float("nan"))
-        podiums = pd.to_numeric(ranking_data[podiums_col], errors="coerce")
-        ranking_data["Efectividad de podios (%)"] = podiums.div(completed).mul(100)
+        ranking_data["Efectividad de podios (%)"] = calculate_podium_rate(
+            ranking_data[podiums_col], ranking_data[races_col]
+        )
         ranking_options["Efectividad de podios (%)"] = "Efectividad de podios (%)"
 
     if ranking_options:
@@ -467,12 +488,16 @@ with tab_awards:
 
     award_candidates = []
 
-    def add_award(title, description, metric_label, numerator_col, denominator_col=None, suffix=""):
+    def add_award(title, description, metric_label, numerator_col, denominator_col=None, suffix="", denominator_multiplier=1):
         if not numerator_col:
             return
         numerator = pd.to_numeric(view[numerator_col], errors="coerce")
         if denominator_col:
-            denominator = pd.to_numeric(view[denominator_col], errors="coerce").replace(0, float("nan"))
+            denominator = (
+                pd.to_numeric(view[denominator_col], errors="coerce")
+                .mul(denominator_multiplier)
+                .replace(0, float("nan"))
+            )
             values = numerator.div(denominator).mul(100)
         else:
             values = numerator
@@ -511,11 +536,12 @@ with tab_awards:
     )
     add_award(
         "Mayor efectividad de podios",
-        "Podios divididos entre carreras completadas",
+        "Podios divididos entre las dos oportunidades por carrera (dos pilotos)",
         "Efectividad de podios",
         podiums_col,
         races_col,
         "%",
+        denominator_multiplier=PILOTS_PER_RACE,
     )
     add_award(
         "Mayor actividad",
@@ -589,8 +615,7 @@ with tab_performance:
         component_weights["Efectividad de victorias"] = 0.30
 
     if races_col and podiums_col:
-        completed = pd.to_numeric(df[races_col], errors="coerce").replace(0, float("nan"))
-        podium_rate = pd.to_numeric(df[podiums_col], errors="coerce").div(completed).mul(100)
+        podium_rate = calculate_podium_rate(df[podiums_col], df[races_col])
         component_scores["Efectividad de podios"] = relative_percentile(podium_rate)
         component_weights["Efectividad de podios"] = 0.30
 
@@ -723,7 +748,11 @@ with tab_profile:
     profile_wins = pd.to_numeric(pd.Series([profile_row[wins_col]]), errors="coerce").iloc[0] if wins_col else float("nan")
     profile_podiums = pd.to_numeric(pd.Series([profile_row[podiums_col]]), errors="coerce").iloc[0] if podiums_col else float("nan")
     win_percentage = profile_wins / profile_races * 100 if pd.notna(profile_wins) and pd.notna(profile_races) and profile_races > 0 else float("nan")
-    podium_percentage = profile_podiums / profile_races * 100 if pd.notna(profile_podiums) and pd.notna(profile_races) and profile_races > 0 else float("nan")
+    podium_percentage = (
+        profile_podiums / (profile_races * PILOTS_PER_RACE) * 100
+        if pd.notna(profile_podiums) and pd.notna(profile_races) and profile_races > 0
+        else float("nan")
+    )
     profile_kpis_2[2].metric("Efectividad de victorias", f"{win_percentage:.1f}%" if pd.notna(win_percentage) else "N/D")
     profile_kpis_2[3].metric("Efectividad de podios", f"{podium_percentage:.1f}%" if pd.notna(podium_percentage) else "N/D")
 
