@@ -123,13 +123,42 @@ avg_points_col = find_col("Promedio Puntos por Carrera")
 wins_col = find_col("Carreras Ganadas")
 podiums_col = find_col("Podios")
 
-# Detectar columnas históricas de posiciones y reputación usando las fechas del encabezado.
-position_cols = [c for c in df.columns if "Puesto en el club" in c]
-reputation_cols = [c for c in df.columns if "Reputación" in c and "Avance" not in c]
-position_cols = sorted(position_cols, key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
-                       if re.search(r"\((\d{4}-\d{2}-\d{2})\)", c) else "")
-reputation_cols = sorted(reputation_cols, key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
-                         if re.search(r"\((\d{4}-\d{2}-\d{2})\)", c) else "")
+# Detectar snapshots históricos por fecha.
+# En el Excel recibido, el segundo bloque de fechas repite por error el rótulo
+# "Puesto en el club"; sus valores corresponden a reputación (magnitudes mucho mayores).
+# Si en futuras versiones los encabezados vienen corregidos, se prioriza el nombre explícito.
+dated_history_cols = [
+    c for c in df.columns
+    if re.search(r"\((\d{4}-\d{2}-\d{2})\)", c)
+]
+history_by_date = {}
+for col in dated_history_cols:
+    match = re.search(r"\((\d{4}-\d{2}-\d{2})\)", col)
+    history_by_date.setdefault(match.group(1), []).append(col)
+
+position_cols = []
+reputation_cols = []
+for date, cols in history_by_date.items():
+    explicit_reputation = [c for c in cols if "Reputación" in c]
+    explicit_position = [c for c in cols if "Puesto en el club" in c]
+    if explicit_reputation:
+        reputation_cols.extend(explicit_reputation)
+        position_cols.extend(explicit_position)
+    elif len(cols) >= 2:
+        # Encabezado duplicado: primera aparición = puesto; segunda = reputación.
+        position_cols.append(cols[0])
+        reputation_cols.extend(cols[1:])
+    elif explicit_position:
+        position_cols.extend(explicit_position)
+
+position_cols = sorted(
+    position_cols,
+    key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
+)
+reputation_cols = sorted(
+    reputation_cols,
+    key=lambda c: re.search(r"\((\d{4}-\d{2}-\d{2})\)", c).group(1)
+)
 
 st.markdown(
     """
@@ -1172,6 +1201,31 @@ with tab_history:
 with tab_data:
     st.subheader("Base de datos consultable")
     st.caption("Vista de las columnas principales; la hoja Capitanias no forma parte de esta aplicación.")
+
+    # Control de calidad: conservar los valores originales, pero advertir conteos imposibles.
+    if races_col and podiums_col:
+        completed_values = pd.to_numeric(view[races_col], errors="coerce")
+        podium_values = pd.to_numeric(view[podiums_col], errors="coerce")
+        inconsistent_podiums = view.loc[
+            podium_values.notna() & completed_values.notna()
+            & (podium_values > completed_values),
+            ["Integrante", races_col, podiums_col],
+        ]
+        if not inconsistent_podiums.empty:
+            st.warning(
+                "Control de calidad: hay integrantes cuyo número de podios supera "
+                "sus carreras completadas. Los valores originales no se modifican; "
+                "conviene verificar la fuente antes de interpretar sus tasas de podios."
+            )
+            st.dataframe(
+                inconsistent_podiums.rename(columns={
+                    races_col: "Carreras completadas",
+                    podiums_col: "Podios",
+                }),
+                use_container_width=True,
+                hide_index=True,
+            )
+
     st.dataframe(view[display_cols].round(1), use_container_width=True, hide_index=True)
     st.download_button(
         "⬇️ Descargar datos filtrados CSV",
